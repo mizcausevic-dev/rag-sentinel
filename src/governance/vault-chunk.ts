@@ -52,13 +52,21 @@ export async function vaultChunk(
   target: ParsedVaultTarget,
   vault: SkyyflowVault
 ): Promise<VaultChunkResult> {
-  const { normalized, spans } = findSensitiveSpans(text);
+  const { normalized, spans: detected } = findSensitiveSpans(text);
   const allowed = fieldsAuthorized(target);
   const blocked = (unauthorizedHits: PiiHit[]): VaultChunkResult => ({
     chunkId, vaultedText: null, substitutions: [], unauthorizedHits, shouldBlock: true,
   });
-  const unauthorized = spans.filter(({ hit, start }, i) =>
-    !allowed.has(PATTERN_TO_FIELD[hit.patternName]) || (i > 0 && start < spans[i - 1].end));
+  // Require every detected field grant before combining compact numeric
+  // components into one email substitution. Preserve all other overlaps.
+  const denied = detected.filter(({ hit }) => !allowed.has(PATTERN_TO_FIELD[hit.patternName]));
+  if (denied.length) return blocked(denied.map(({ hit }) => hit));
+  const emails = detected.filter(({ hit }) => hit.patternName === 'email');
+  const spans = detected.filter(({ hit, start, end }) =>
+    !((hit.patternName === 'ssn-us' || hit.patternName === 'us-phone') &&
+      /^\d{9,11}$/.test(normalized.slice(start, end)) &&
+      emails.some(email => email.start <= start && email.end >= end)));
+  const unauthorized = spans.filter(({ start }, i) => i > 0 && start < spans[i - 1].end);
   if (unauthorized.length) return blocked(unauthorized.map(({ hit }) => hit));
   if (!spans.length) {
     return { chunkId, vaultedText: text, substitutions: [], unauthorizedHits: [], shouldBlock: false };

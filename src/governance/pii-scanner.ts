@@ -16,10 +16,12 @@ const PATTERNS: PiiPattern[] = [
   { name: 'api-key-prefix', severity: 'critical', regex: /\b(?:(?:sk|pk|api)[-_]|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{20,}/i, description: 'API/secret key with conventional prefix detected.' },
   { name: 'aws-access-key', severity: 'critical', regex: /\bAKIA[0-9A-Z]{16}\b/, description: 'AWS access key ID pattern detected.' },
   { name: 'jwt-token', severity: 'high', regex: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/, description: 'JWT token pattern detected.' },
-  { name: 'ssn-us', severity: 'high', regex: /\b\d{3}-\d{2}-\d{4}\b/, description: 'SSN-like pattern detected.' },
+  { name: 'ssn-us', severity: 'high', regex: /\b(?:\d{3}-\d{2}-\d{4}|\d{9})\b/, description: 'SSN-like pattern detected.' },
   { name: 'credit-card', severity: 'high', regex: /\b(?:(?:\d{4}[- ]?){3}\d{4}|(?:\d[- ]?){12,18}\d)\b/, description: 'Credit card number pattern detected.' },
   { name: 'iban', severity: 'high', regex: /\b[A-Z]{2}\d{2}[A-Z0-9]{12,28}\b/, description: 'IBAN pattern detected.' },
-  { name: 'us-phone', severity: 'low', regex: /(?<!\w)(?:\+?1[ .-]?)?(?:\(\d{3}\)[ \t]*|\d{3}[ .-])\d{3}[ .-]\d{4}\b/, description: 'US phone number pattern detected.' },
+  { name: 'us-phone', severity: 'low', regex: /(?<!\w)(?:\+?1[ .-]?)?(?:(?:\(\d{3}\)[ \t]*|\d{3}[ .-])\d{3}[ .-]\d{4}|\d{10})\b/, description: 'US phone number pattern detected.' },
+  // Bounded word-form addresses retain offsets in the normalized input.
+  { name: 'email', severity: 'low', regex: /\b[\w+-]{1,64}(?:[ \t]{1,8}dot[ \t]{1,8}[\w+-]{1,64}){0,5}[ \t]{1,8}at[ \t]{1,8}[\w-]{1,63}(?:[ \t]{1,8}dot[ \t]{1,8}[\w-]{1,63}){1,5}\b/i, description: 'Word-form email address detected.' },
   { name: 'email', severity: 'low', regex: /(?<![\w.+-])[\w.+-]+(?:@|[ \t]{0,8}\[at\][ \t]{0,8})[\w-]+\.[\w.-]+\b/i, description: 'Email address detected.' },
 ];
 

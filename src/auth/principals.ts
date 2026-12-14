@@ -76,6 +76,20 @@ export function demoPrincipal(apiKey: string): ApiPrincipal {
   }, apiKey);
 }
 
+// Only the explicitly enabled synthetic email exercise may reveal a value.
+// A card can narrow this fixed grant, never supply a new role or field.
+export function mockRevealRoles(
+  principal: ApiPrincipal,
+  target: { vaultId: string | null; fieldsAuthorized: readonly string[]; revealRoles: readonly string[] },
+  enabled: boolean
+): string[] {
+  if (!enabled || principal.id !== 'local-demo' || principal.tenantId !== 'local-demo' ||
+      target.vaultId !== 'mock-vault-001' || !authorizesVaultTarget(principal, target) ||
+      !target.fieldsAuthorized.every(field => field === 'email') ||
+      !principal.roles.includes('demo-operator') || !target.revealRoles.includes('demo-operator')) return [];
+  return ['demo-operator'];
+}
+
 export function findPrincipal(apiKey: string, principals: readonly ApiPrincipal[]): ApiPrincipal | null {
   if (!isApiKeyFormat(apiKey)) return null;
   const candidate = Buffer.from(apiKey, 'hex');

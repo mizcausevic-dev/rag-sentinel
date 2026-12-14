@@ -104,7 +104,7 @@ The blocking model above answers *"is this content safe to index?"* The Skyyflow
 When the caller supplies an [AI Procurement Decision Card v0.1-v0.3](https://github.com/mizcausevic-dev/ai-procurement-decision-spec) that lists `data_vault_targets[]` with `vendor: "skyyflow"`, the preview endpoint:
 
 1. Replaces detected, authorized PII values (email, phone, SSN, credit card, IBAN, never credentials or auth secrets) with tokens and returns a candidate chunk for an operator to review. If a recognized field is unauthorized, the request makes no vault call and returns `shouldBlock: true` with `vaultedText: null`. A recognized sensitive value remaining after tokenization also blocks the candidate. The caller remains responsible for deciding whether to index an unblocked candidate. Pattern matching is heuristic and does not prove all PII is removed.
-2. Supports a local mock-only detokenization preview. Caller-supplied `callerRoles` are rejected; demo roles come from the server-side principal. The HTTP endpoint refuses real-vault reveal. There is no audit-event pipeline or production query-time integration.
+2. Denies detokenization by default. For the synthetic email round trip only, set `RAG_SENTINEL_DEMO_REVEAL_EMAIL=true` in a local demo. Only the server’s demo operator, demo tenant and mock vault can reveal email-only targets. A card can narrow this permission but cannot grant access. Other fields stay blocked. Caller-supplied `callerRoles` are rejected; demo roles come from the server-side principal. The HTTP endpoint refuses real-vault reveal. There is no audit-event pipeline or production query-time integration.
 
 The server binds each configured API principal to a tenant ID, vault ID allowlist, permitted fields, and roles. Vault preview requires the `vault-tokenize` role, a matching configured vault and field set, and a Decision Card that declares an unexpired `approved` status. Conditional approvals are denied because this preview cannot evaluate their conditions. This preview accepts only exact canonical field names (`email`, `phone`, `ssn`, `credit_card`, `iban`); nested field paths are denied because the scanner cannot bind each detected value to a specific path. The Decision Card is supplied by the caller and its origin or signature is **not** verified. It is an additional declaration check, not a source of authorization or proof of procurement approval. Only a separately trusted buyer record can establish that approval. The real adapter uses one globally configured vault, so this is not a verified multi-tenant service.
 
@@ -144,7 +144,7 @@ Example — `POST /api/vault/preview`:
   "vaultMode": "mock",
   "vaultId": "mock-vault-001",
   "fieldsAuthorized": ["email", "ssn"],
-  "revealRoles": ["demo-operator"],
+  "revealRoles": [],
   "chunks": [
     {
       "chunkId": "c1",
@@ -298,6 +298,10 @@ curl.exe -H "x-api-key: $env:RAG_SENTINEL_API_KEY" http://127.0.0.1:3000/api/das
 ```
 
 The server binds to `127.0.0.1` by default. This explicit local demo requires a 64-character lowercase hex `RAG_SENTINEL_API_KEY` generated from 32 random bytes and cannot start in production or with real Skyyflow settings. A reverse proxy can expose loopback services, so keep this demo off public networks. Requests to `/api/*` require its `x-api-key` header; the health endpoint remains public. Browser CORS access is disabled. Do not send real learner data to the mock vault. This repository is marked private for npm and has no public npm installation path.
+
+The API and vault quotas use the direct peer unless `RAG_SENTINEL_TRUSTED_PROXIES` lists exact proxy IPs separated by commas. Only list ingress you control that replaces incoming forwarding headers. The first untrusted address from the right becomes the client. Invalid addresses fall back to the peer. Keep the demo off shared ingress. Limits are per process.
+
+The scanner recognizes compact nine- and ten-digit candidates and common word-form email addresses. Ordinary numeric identifiers can also match. Keep human review before indexing and never rely on these heuristics alone.
 
 For a non-demo service, provision `RAG_SENTINEL_PRINCIPALS_JSON` through a secret manager as a JSON array of records with `id`, `tenantId`, `apiKey` (64 lowercase hex characters generated from 32 random bytes), `roles`, `vaultIds`, and `fieldsAuthorized`. API keys are high-entropy machine tokens, not human passwords; the process compares decoded 32-byte tokens in constant time and keeps key bytes outside serializable principal records. The source environment still contains the configured keys, so protect it as secret material. The `vault-tokenize` role is required for preview. Each vault ID may belong to only one tenant; `SKYYFLOW_VAULT_ID` must match the authorized principal and Decision Card target. Do not combine principal mode with the local demo variables. The principal mapping controls the preview endpoint but does not isolate the bundled synthetic collections or establish an end-user identity system. Verify the real provider contract, tenant-specific vault policy, credential lifecycle, retention, audit logging, and deployment boundary before processing personal data.
 
