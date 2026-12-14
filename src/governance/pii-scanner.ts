@@ -76,10 +76,11 @@ export function findSensitiveSpans(text: string) {
 
 function isCardCandidate(value: string): boolean {
   const digits = value.replace(/\D/g, '');
+  if (digits.length < 13 || digits.length > 19) return false;
   if (digits.length === 16) return true;
   let sum = 0;
-  for (let i = 0; i < digits.length; i++) {
-    const n = Number(digits[digits.length - 1 - i]) * (i % 2 ? 2 : 1);
+  for (const [i, digit] of Array.from(digits).reverse().entries()) {
+    const n = Number(digit) * (i % 2 ? 2 : 1);
     sum += n > 9 ? n - 9 : n;
   }
   return sum % 10 === 0;
