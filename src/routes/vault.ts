@@ -11,13 +11,14 @@
 
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
+import { clientKey } from '../config/proxy';
 import { MockSkyyflowVault } from '../vault/mock-vault';
 import { realVaultFromEnv } from '../vault/real-vault';
 import { decisionIsActive, parseDecisionCard, selectVaultTarget } from '../vault/decision-card';
 import { vaultChunk } from '../governance/vault-chunk';
 import type { SkyyflowVault } from '../vault/types';
 import { env } from '../config/env';
-import { authorizesVaultTarget, type ApiPrincipal } from '../auth/principals';
+import { authorizesVaultTarget, mockRevealRoles, type ApiPrincipal } from '../auth/principals';
 
 const VENDOR = 'skyyflow';
 const MAX_CHUNKS = 50;
@@ -46,6 +47,7 @@ function buildVault(principal: ApiPrincipal): { vault: SkyyflowVault; mode: 'rea
 
 export const vaultRouter = Router();
 const vaultLimiter = rateLimit({
+  keyGenerator: clientKey,
   windowMs: 60_000,
   limit: 12,
   standardHeaders: 'draft-8',
@@ -138,7 +140,7 @@ vaultRouter.post('/preview', vaultLimiter, async (req, res) => {
       vaultMode: mode,
       vaultId: target.vaultId,
       fieldsAuthorized: target.fieldsAuthorized,
-      revealRoles: target.revealRoles,
+      revealRoles: mockRevealRoles(principal, target, mode === 'mock' && env.demoRevealEmail),
       revealAuditUri: target.revealAuditUri,
       chunks: results,
     });
@@ -198,16 +200,21 @@ vaultRouter.post('/detokenize-preview', vaultLimiter, async (req, res) => {
       res.status(503).json({ error: 'A local mock vault is not configured.' });
       return;
     }
+    const revealRoles = mockRevealRoles(principal, target, env.demoRevealEmail);
+    if (!revealRoles.length) {
+      res.status(403).json({ error: 'Mock reveal is not authorized for this request.' });
+      return;
+    }
     const items = await vault.detokenize(tokens, {
       callerRoles: principal.roles,
-      revealRoles: target.revealRoles,
+      revealRoles,
     });
 
     res.json({
       decisionId: parsed.decisionId,
       vaultMode: mode,
       vaultId: target.vaultId,
-      revealRoles: target.revealRoles,
+      revealRoles,
       items,
     });
   } catch {

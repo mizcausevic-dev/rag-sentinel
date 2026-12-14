@@ -102,7 +102,10 @@ test('startup rejects an unconfigured API', () => {
   }
 });
 
-test('mock preview round-trip works locally and denies an unlisted role', async () => {
+test('mock email round-trip requires a separate operator grant and a matching card', async (t) => {
+  const previous = env.demoRevealEmail;
+  t.after(() => { env.demoRevealEmail = previous; });
+  env.demoRevealEmail = false;
   const preview = await request(app).post('/api/vault/preview').set('x-api-key', testApiKey).send({
     decisionCard,
     chunks: [{ chunkId: 'c1', text: 'jane@example.com and pat@example.com' }],
@@ -111,6 +114,15 @@ test('mock preview round-trip works locally and denies an unlisted role', async 
   assert.equal(preview.body.chunks[0].substitutions.length, 2);
   assert.equal(preview.body.chunks[0].shouldBlock, false);
   const tokens = preview.body.chunks[0].substitutions.map(({ field, token }: { field: string; token: string }) => ({ field, token }));
+  assert.deepEqual(preview.body.revealRoles, []);
+  const check = (roles: string[]) => request(app).post('/api/vault/detokenize-preview')
+    .set('x-api-key', testApiKey).send({
+      decisionCard: { ...decisionCard, data_vault_targets: [{ ...decisionCard.data_vault_targets[0], reveal_roles: roles }] },
+      tokens,
+    });
+  assert.equal((await check(['demo-operator'])).status, 403);
+  env.demoRevealEmail = true;
+  assert.equal((await check(['vault-tokenize'])).status, 403);
   const denied = await request(app).post('/api/vault/detokenize-preview').set('x-api-key', testApiKey).send({ decisionCard, tokens, callerRoles: ['demo-operator'] });
   assert.equal(denied.status, 400);
   const wrongField = await request(app).post('/api/vault/detokenize-preview').set('x-api-key', testApiKey).send({ decisionCard, tokens: [{ field: 'ssn', token: tokens[0].token }] });

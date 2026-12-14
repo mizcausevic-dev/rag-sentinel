@@ -8,6 +8,7 @@ export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   apiKey: process.env.RAG_SENTINEL_API_KEY || '',
   localDemo: process.env.RAG_SENTINEL_LOCAL_DEMO === 'true',
+  demoRevealEmail: process.env.RAG_SENTINEL_DEMO_REVEAL_EMAIL === 'true',
   principals: parsePrincipals(process.env.RAG_SENTINEL_PRINCIPALS_JSON),
 };
 

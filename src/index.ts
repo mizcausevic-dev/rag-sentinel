@@ -1,6 +1,7 @@
 import express from 'express';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
+import { clientKey, trustedProxies } from './config/proxy';
 import { assertRuntimeConfig, configuredPrincipals, env } from './config/env';
 import { findPrincipal } from './auth/principals';
 import { validateRouter } from './routes/validate';
@@ -13,7 +14,7 @@ app.disable('x-powered-by');
 const startedAt = Date.now();
 
 app.use(helmet());
-app.set('trust proxy', false);
+app.set('trust proxy', trustedProxies(process.env.RAG_SENTINEL_TRUSTED_PROXIES));
 app.use((req, res, next) => {
   const started = Date.now();
   res.on('finish', () => {
@@ -34,6 +35,7 @@ app.get('/health', (_req, res) => {
 
 // Count attempts before key lookup or JSON parsing; ignore untrusted proxy headers.
 app.use('/api', rateLimit({
+  keyGenerator: clientKey,
   windowMs: 60_000,
   limit: 40,
   standardHeaders: 'draft-8',
