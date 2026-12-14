@@ -147,3 +147,12 @@ test('two overlapping quotes cannot cover an unrelated sentence', () => {
   assert.equal(result.citationCoverage, 50);
   assert.ok(result.groundingScore < 100);
 });
+
+test('verbatim citations retain punctuation, decimal points and sentence spans', () => {
+  const text = 'The latest reading is 12.5 percent. The prior reading was lower.';
+  const result = evaluateAnswer({ answerText: text, citationsClaimed: [{ sourceId: 's', quote: text }],
+    retrievedSources: [{ sourceId: 's', text }] });
+  assert.equal(result.citationCoverage, 100);
+  assert.equal(result.groundingScore, 100);
+  assert.deepEqual(result.unsupportedCitations, []);
+});

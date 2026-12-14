@@ -49,24 +49,30 @@ export function evaluateAnswer(payload: AnswerPayload): HallucinationResult {
     };
   }
 
-  // Substantive claim count — sentences > 10 chars that aren't questions
-  const sentences = payload.answerText
-    .split(/[.!?]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 10);
+  // Keep offsets in the intact answer, including decimals and final punctuation.
+  const answer = payload.answerText.toLowerCase();
+  const sentences: { index: number; segment: string }[] = [];
+  let offset = 0;
+  for (const part of new Intl.Segmenter('en', { granularity: 'sentence' }).segment(payload.answerText)) {
+    const segment = part.segment.toLowerCase();
+    if (segment.trim().length > 10) sentences.push({ index: offset, segment });
+    offset += segment.length;
+  }
 
-  // Count distinct, complete quotes present in both the answer and the cited source.
   const unsupportedCitations: AnswerCitation[] = [];
   const supported = new Set<number>();
-  const claims = sentences.map((sentence) => sentence.toLowerCase());
   for (const citation of payload.citationsClaimed) {
     const quote = citation.quote.trim().toLowerCase();
     const source = payload.retrievedSources.find((item) => item.sourceId === citation.sourceId);
-    const claim = claims.findIndex((sentence) => sentence.includes(quote));
-    if (quote.length < 10 || !source?.text.toLowerCase().includes(quote) || claim < 0) {
+    const start = answer.indexOf(quote);
+    if (quote.length < 10 || !source?.text.toLowerCase().includes(quote) || start < 0) {
       unsupportedCitations.push(citation);
-    } else {
-      supported.add(claim);
+      continue;
+    }
+    const end = start + quote.length;
+    for (const { segment, index } of sentences) {
+      const overlap = Math.min(end, index + segment.length) - Math.max(start, index);
+      if (overlap >= 10) supported.add(index);
     }
   }
   const citationCount = supported.size;
