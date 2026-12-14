@@ -28,7 +28,7 @@ export interface HallucinationResult {
   recommendedNextAction: string;
 }
 
-const QUOTE_MATCH_PREFIX_LEN = 30;
+const REFUSAL = /^I do not have enough information in retrieved sources to answer this question\.?$/i;
 
 export function evaluateAnswer(payload: AnswerPayload): HallucinationResult {
   const signals: string[] = [];
@@ -36,7 +36,8 @@ export function evaluateAnswer(payload: AnswerPayload): HallucinationResult {
   let groundingScore = 100;
 
   // Refusal handling — refusing because no relevant sources is a positive signal
-  if (payload.refusalReasons && payload.refusalReasons.length > 0) {
+  if (payload.refusalReasons?.some((reason) => reason.trim()) &&
+      REFUSAL.test(payload.answerText.trim()) && !payload.citationsClaimed.length) {
     passedChecks.push(`Model refused with stated reasons: ${payload.refusalReasons.join(', ')}.`);
     return {
       groundingScore: 100,
@@ -48,16 +49,35 @@ export function evaluateAnswer(payload: AnswerPayload): HallucinationResult {
     };
   }
 
-  // Substantive claim count — sentences > 10 chars that aren't questions
-  const sentences = payload.answerText
-    .split(/[.!?]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 10);
+  // Keep offsets in the intact answer, including decimals and final punctuation.
+  const answer = payload.answerText.toLowerCase();
+  const sentences: { index: number; segment: string }[] = [];
+  let offset = 0;
+  for (const part of new Intl.Segmenter('en', { granularity: 'sentence' }).segment(payload.answerText)) {
+    const segment = part.segment.toLowerCase();
+    if (segment.trim().length > 10) sentences.push({ index: offset, segment });
+    offset += segment.length;
+  }
 
-  // Citation coverage
-  const citationCount = payload.citationsClaimed?.length ?? 0;
+  const unsupportedCitations: AnswerCitation[] = [];
+  const supported = new Set<number>();
+  for (const citation of payload.citationsClaimed) {
+    const quote = citation.quote.trim().toLowerCase();
+    const source = payload.retrievedSources.find((item) => item.sourceId === citation.sourceId);
+    const start = answer.indexOf(quote);
+    if (quote.length < 10 || !source?.text.toLowerCase().includes(quote) || start < 0) {
+      unsupportedCitations.push(citation);
+      continue;
+    }
+    const end = start + quote.length;
+    for (const { segment, index } of sentences) {
+      const overlap = Math.min(end, index + segment.length) - Math.max(start, index);
+      if (overlap >= 10) supported.add(index);
+    }
+  }
+  const citationCount = supported.size;
   const citationCoverage = sentences.length === 0
-    ? 100
+    ? 0
     : Math.min(100, Math.round((citationCount / sentences.length) * 100));
 
   if (citationCoverage < 30) {
@@ -66,24 +86,13 @@ export function evaluateAnswer(payload: AnswerPayload): HallucinationResult {
   } else if (citationCoverage < 60) {
     signals.push(`Moderate citation coverage: ${citationCoverage}% of claims attributed.`);
     groundingScore -= 15;
+  } else if (citationCount < sentences.length) {
+    groundingScore -= 5;
+    signals.push('Some claims lack supporting quotes.');
   } else {
     passedChecks.push(`Citation coverage ${citationCoverage}% above 60% threshold.`);
   }
 
-  // Source-claim alignment — quoted snippets must actually appear in retrieved sources
-  const unsupportedCitations: AnswerCitation[] = [];
-  for (const citation of payload.citationsClaimed || []) {
-    const source = payload.retrievedSources.find((s) => s.sourceId === citation.sourceId);
-    if (!source) {
-      unsupportedCitations.push(citation);
-      continue;
-    }
-    const haystack = source.text.toLowerCase();
-    const needle = citation.quote.toLowerCase().slice(0, QUOTE_MATCH_PREFIX_LEN);
-    if (needle.length >= 10 && !haystack.includes(needle)) {
-      unsupportedCitations.push(citation);
-    }
-  }
   if (unsupportedCitations.length > 0) {
     signals.push(`${unsupportedCitations.length} citation(s) reference content not in retrieved sources.`);
     groundingScore -= 30 * Math.min(unsupportedCitations.length, 3);

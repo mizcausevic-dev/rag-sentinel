@@ -76,6 +76,13 @@ test('scanChunk: detects SSN pattern', () => {
   assert.equal(r.shouldBlock, true);
 });
 
+test('scanChunk: detects a parenthesized phone after whitespace and at chunk start', () => {
+  for (const text of ['Call (202) 555-0100.', '(202) 555-0100 is the contact.']) {
+    const result = scanChunk('phone', text);
+    assert.ok(result.hits.some((hit) => hit.patternName === 'us-phone'));
+  }
+});
+
 test('scanChunk: detects private key block', () => {
   const r = scanChunk('c3', 'Embedded credential: -----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...');
   assert.ok(r.hits.some((h) => h.patternName === 'private-key-block'));
@@ -105,4 +112,47 @@ test('scanBatch: aggregates counts correctly', () => {
   assert.equal(r.totalChunks, 3);
   assert.equal(r.flaggedChunks, 2);
   assert.equal(r.blockedChunks, 2);
+});
+
+test('scan bounded text, masked addresses, credential families and normalized identifiers', () => {
+  for (const sample of ['person [at] example.com', '617.555.0101', 'ghp_' + 'x'.repeat(36),
+    'sk-ant-' + 'X'.repeat(30), '１２３-４５-６７８９', '12\u200b3-45-6789', '378282246310005']) {
+    assert.ok(scanChunk('case', sample).hits.length);
+  }
+  assert.equal(scanChunk('plain', 'a.'.repeat(32768)).hits.length, 0);
+  assert.equal(scanChunk('many', 'a@b.co '.repeat(257)).shouldBlock, true);
+  assert.equal(scanChunk('repeat', '123-45-6789, 234-56-7890').hits.length, 2);
+});
+
+test('neither an empty citation nor caller-supplied refusal metadata establishes support', () => {
+  const result = evaluateAnswer({
+    answerText: 'The policy applies in every state.', refusalReasons: ['no sources'],
+    retrievedSources: [{ sourceId: 's', text: 'Unrelated material.' }],
+    citationsClaimed: [{ sourceId: 's', quote: '' }],
+  });
+  assert.equal(result.citationCoverage, 0);
+  assert.ok(result.groundingScore < 80);
+});
+
+test('a following expiry month cannot suppress card detection', () => {
+  assert.equal(scanChunk('card', '4111 1111 1111 1111 02/30').shouldBlock, true);
+});
+
+test('two overlapping quotes cannot cover an unrelated sentence', () => {
+  const result = evaluateAnswer({
+    answerText: 'Our policy covers travel costs. It also covers artwork.',
+    retrievedSources: [{ sourceId: 's', text: 'Our policy covers travel costs.' }],
+    citationsClaimed: ['Our policy covers', 'covers travel costs'].map(quote => ({ sourceId: 's', quote })),
+  });
+  assert.equal(result.citationCoverage, 50);
+  assert.ok(result.groundingScore < 100);
+});
+
+test('verbatim citations retain punctuation, decimal points and sentence spans', () => {
+  const text = 'The latest reading is 12.5 percent. The prior reading was lower.';
+  const result = evaluateAnswer({ answerText: text, citationsClaimed: [{ sourceId: 's', quote: text }],
+    retrievedSources: [{ sourceId: 's', text }] });
+  assert.equal(result.citationCoverage, 100);
+  assert.equal(result.groundingScore, 100);
+  assert.deepEqual(result.unsupportedCitations, []);
 });
