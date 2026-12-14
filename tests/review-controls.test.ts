@@ -35,6 +35,14 @@ test('compact and word-form matches retain exact spans through tokenization', as
     data_vault_targets: [{ vendor: 'skyyflow', vault_id: 'mock-vault-001', fields_authorized: ['email', 'phone', 'ssn'] }],
   }), 'skyyflow')!;
   const vault = new MockSkyyflowVault();
+  for (const mailbox of ['000000000@example.com', '5551234567@example.com']) {
+    const single = await vaultChunk('sample', mailbox, target, vault);
+    assert.equal(single.shouldBlock, false);
+    assert.deepEqual(single.substitutions.map(s => s.field), ['email']);
+    assert.equal(single.vaultedText, single.substitutions[0].token);
+    const limited = await vaultChunk('sample', mailbox, { ...target, fieldsAuthorized: ['email'] }, vault);
+    assert.equal(limited.shouldBlock, true);
+  }
   const allowed = await vaultChunk('sample', text, target, vault);
   assert.equal(allowed.substitutions.length, 3);
   assert.ok(allowed.vaultedText && values.every(value => !allowed.vaultedText!.includes(value)));
