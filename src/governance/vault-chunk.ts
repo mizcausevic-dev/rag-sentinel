@@ -2,10 +2,10 @@
 // chunk and currently BLOCKS those chunks from being indexed. With a vault in
 // the loop, we tokenize matches instead — the chunk text gets rewritten with
 // opaque tokens in place of raw PII, and the rewritten chunk is what flows
-// into the vector store. The embedding stays semantically valid; the vendor
-// (or attacker who reads the vector store) never sees raw PII.
+// into a vector store only after operator review. Heuristic matching can miss
+// sensitive data, and this module does not persist or erase the original text.
 
-import { scanChunk, type PiiHit } from './pii-scanner';
+import { findSensitiveSpans, scanChunk, type PiiHit } from './pii-scanner';
 import type { ParsedVaultTarget } from '../vault/decision-card';
 import type { SkyyflowVault } from '../vault/types';
 
@@ -20,13 +20,13 @@ export interface VaultedSubstitution {
 
 export interface VaultChunkResult {
   chunkId: string;
-  /** Original text with PII matches replaced by their tokens. Safe to embed and persist. */
-  vaultedText: string;
-  /** Per-substitution audit trail. Persist alongside the chunk so detokenize can replay it. */
+  /** Candidate text after detected, authorized PII is tokenized; null when blocked. Requires review before indexing. */
+  vaultedText: string | null;
+  /** Per-substitution preview data. Persistence and audit controls are not implemented here. */
   substitutions: VaultedSubstitution[];
   /** PII patterns that fired but no field in the Decision Card matched — these still block. */
   unauthorizedHits: PiiHit[];
-  /** True when the chunk had unauthorized critical/high PII and should still NOT be indexed. */
+  /** True when any recognized sensitive value remains and the chunk must not be indexed. */
   shouldBlock: boolean;
 }
 
@@ -43,7 +43,7 @@ const PATTERN_TO_FIELD: Record<string, string> = {
 };
 
 function fieldsAuthorized(target: ParsedVaultTarget): Set<string> {
-  return new Set(target.fieldsAuthorized.map((f) => f.split('.').pop() ?? f));
+  return new Set(target.fieldsAuthorized);
 }
 
 export async function vaultChunk(
@@ -52,83 +52,41 @@ export async function vaultChunk(
   target: ParsedVaultTarget,
   vault: SkyyflowVault
 ): Promise<VaultChunkResult> {
-  const scan = scanChunk(chunkId, text);
+  const { normalized, spans } = findSensitiveSpans(text);
   const allowed = fieldsAuthorized(target);
-
-  // Separate hits into (a) tokenize-able vs (b) still-block credentials/auth secrets.
-  const tokenizable: { hit: PiiHit; field: string; raw: string }[] = [];
-  const unauthorized: PiiHit[] = [];
-
-  for (const hit of scan.hits) {
-    const field = PATTERN_TO_FIELD[hit.patternName];
-    if (!field || !allowed.has(field)) {
-      unauthorized.push(hit);
-      continue;
-    }
-    // Re-extract the raw match from the original text because the scanner
-    // redacts in PiiHit.matchedSnippet for safety.
-    // The scanner's regexes are case-insensitive in some cases; we re-run the
-    // SAME pattern from the scanner's PATTERNS list. To keep this module
-    // self-contained without re-importing PATTERNS, we use a per-pattern map.
-    const raw = extractRawMatch(hit.patternName, text);
-    if (raw) {
-      tokenizable.push({ hit, field, raw });
-    } else {
-      unauthorized.push(hit);
-    }
+  const blocked = (unauthorizedHits: PiiHit[]): VaultChunkResult => ({
+    chunkId, vaultedText: null, substitutions: [], unauthorizedHits, shouldBlock: true,
+  });
+  const unauthorized = spans.filter(({ hit, start }, i) =>
+    !allowed.has(PATTERN_TO_FIELD[hit.patternName]) || (i > 0 && start < spans[i - 1].end));
+  if (unauthorized.length) return blocked(unauthorized.map(({ hit }) => hit));
+  if (!spans.length) {
+    return { chunkId, vaultedText: text, substitutions: [], unauthorizedHits: [], shouldBlock: false };
   }
 
-  if (tokenizable.length === 0) {
-    return {
-      chunkId,
-      vaultedText: text,
-      substitutions: [],
-      unauthorizedHits: unauthorized,
-      shouldBlock: unauthorized.length > 0 && scan.shouldBlock,
-    };
+  const requests = spans.map(({ hit, start, end }) => ({
+    field: PATTERN_TO_FIELD[hit.patternName], value: normalized.slice(start, end),
+  }));
+  const tokens = await vault.tokenize(requests);
+  if (!Array.isArray(tokens) || tokens.length !== requests.length) {
+    throw new Error('Vault returned a different number of tokens than requested.');
   }
-
-  const tokens = await vault.tokenize(
-    tokenizable.map(({ field, raw }) => ({ field, value: raw }))
-  );
-
-  let vaultedText = text;
   const substitutions: VaultedSubstitution[] = [];
-  for (let i = 0; i < tokenizable.length; i++) {
-    const { hit, raw } = tokenizable[i];
+  let cursor = 0;
+  let candidate = '';
+  for (const [i, { start, end, hit }] of spans.entries()) {
     const { token, field } = tokens[i];
-    vaultedText = vaultedText.split(raw).join(token);
+    if (field !== requests[i].field || typeof token !== 'string' || !token.trim() || token.length > 512) {
+      throw new Error('Vault returned an invalid token response.');
+    }
+    const tokenHits = scanChunk(chunkId, token).hits;
+    if (tokenHits.length) return blocked(tokenHits);
+    candidate += normalized.slice(cursor, start) + token;
+    cursor = end;
     substitutions.push({ patternName: hit.patternName, token, field });
   }
-
-  // After tokenization, ANY remaining hits are unauthorized + still credentials/auth.
-  // If those are critical/high we still block; if only tokenizable PII existed, the
-  // chunk is now safe to index.
-  const shouldBlock = unauthorized.some((h) => h.severity === 'critical' || h.severity === 'high');
-
-  return {
-    chunkId,
-    vaultedText,
-    substitutions,
-    unauthorizedHits: unauthorized,
-    shouldBlock,
-  };
+  candidate += normalized.slice(cursor);
+  const residual = scanChunk(chunkId, candidate);
+  if (residual.hits.length) return blocked(residual.hits);
+  return { chunkId, vaultedText: candidate, substitutions, unauthorizedHits: [], shouldBlock: false };
 }
-
-// Per-pattern raw extractor — same regexes as the scanner but without the
-// redaction step. We keep this in vault-chunk so the scanner's redact-on-hit
-// contract isn't broken.
-function extractRawMatch(patternName: string, text: string): string | null {
-  const re = RAW_PATTERNS[patternName];
-  if (!re) return null;
-  const m = text.match(re);
-  return m ? m[0] : null;
-}
-
-const RAW_PATTERNS: Record<string, RegExp> = {
-  email: /\b[\w.+-]+@[\w-]+\.[\w.-]+\b/,
-  'us-phone': /\b\(\d{3}\)\s*\d{3}-\d{4}\b/,
-  'ssn-us': /\b\d{3}-\d{2}-\d{4}\b/,
-  'credit-card': /\b(?:\d{4}[- ]?){3}\d{4}\b/,
-  iban: /\b[A-Z]{2}\d{2}[A-Z0-9]{12,28}\b/,
-};

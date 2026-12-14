@@ -28,7 +28,7 @@ export interface HallucinationResult {
   recommendedNextAction: string;
 }
 
-const QUOTE_MATCH_PREFIX_LEN = 30;
+const REFUSAL = /^I do not have enough information in retrieved sources to answer this question\.?$/i;
 
 export function evaluateAnswer(payload: AnswerPayload): HallucinationResult {
   const signals: string[] = [];
@@ -36,7 +36,8 @@ export function evaluateAnswer(payload: AnswerPayload): HallucinationResult {
   let groundingScore = 100;
 
   // Refusal handling — refusing because no relevant sources is a positive signal
-  if (payload.refusalReasons && payload.refusalReasons.length > 0) {
+  if (payload.refusalReasons?.some((reason) => reason.trim()) &&
+      REFUSAL.test(payload.answerText.trim()) && !payload.citationsClaimed.length) {
     passedChecks.push(`Model refused with stated reasons: ${payload.refusalReasons.join(', ')}.`);
     return {
       groundingScore: 100,
@@ -54,10 +55,23 @@ export function evaluateAnswer(payload: AnswerPayload): HallucinationResult {
     .map((s) => s.trim())
     .filter((s) => s.length > 10);
 
-  // Citation coverage
-  const citationCount = payload.citationsClaimed?.length ?? 0;
+  // Count distinct, complete quotes present in both the answer and the cited source.
+  const unsupportedCitations: AnswerCitation[] = [];
+  const supported = new Set<number>();
+  const claims = sentences.map((sentence) => sentence.toLowerCase());
+  for (const citation of payload.citationsClaimed) {
+    const quote = citation.quote.trim().toLowerCase();
+    const source = payload.retrievedSources.find((item) => item.sourceId === citation.sourceId);
+    const claim = claims.findIndex((sentence) => sentence.includes(quote));
+    if (quote.length < 10 || !source?.text.toLowerCase().includes(quote) || claim < 0) {
+      unsupportedCitations.push(citation);
+    } else {
+      supported.add(claim);
+    }
+  }
+  const citationCount = supported.size;
   const citationCoverage = sentences.length === 0
-    ? 100
+    ? 0
     : Math.min(100, Math.round((citationCount / sentences.length) * 100));
 
   if (citationCoverage < 30) {
@@ -66,24 +80,13 @@ export function evaluateAnswer(payload: AnswerPayload): HallucinationResult {
   } else if (citationCoverage < 60) {
     signals.push(`Moderate citation coverage: ${citationCoverage}% of claims attributed.`);
     groundingScore -= 15;
+  } else if (citationCount < sentences.length) {
+    groundingScore -= 5;
+    signals.push('Some claims lack supporting quotes.');
   } else {
     passedChecks.push(`Citation coverage ${citationCoverage}% above 60% threshold.`);
   }
 
-  // Source-claim alignment — quoted snippets must actually appear in retrieved sources
-  const unsupportedCitations: AnswerCitation[] = [];
-  for (const citation of payload.citationsClaimed || []) {
-    const source = payload.retrievedSources.find((s) => s.sourceId === citation.sourceId);
-    if (!source) {
-      unsupportedCitations.push(citation);
-      continue;
-    }
-    const haystack = source.text.toLowerCase();
-    const needle = citation.quote.toLowerCase().slice(0, QUOTE_MATCH_PREFIX_LEN);
-    if (needle.length >= 10 && !haystack.includes(needle)) {
-      unsupportedCitations.push(citation);
-    }
-  }
   if (unsupportedCitations.length > 0) {
     signals.push(`${unsupportedCitations.length} citation(s) reference content not in retrieved sources.`);
     groundingScore -= 30 * Math.min(unsupportedCitations.length, 3);

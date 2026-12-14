@@ -13,14 +13,14 @@ export interface PiiPattern {
 
 const PATTERNS: PiiPattern[] = [
   { name: 'private-key-block', severity: 'critical', regex: /-----BEGIN\s+(?:RSA\s+|EC\s+|DSA\s+|OPENSSH\s+)?PRIVATE\s+KEY-----/i, description: 'Private key block detected.' },
-  { name: 'api-key-prefix', severity: 'critical', regex: /\b(?:sk|pk|api|sk-proj|sk-live|sk-test)[-_][A-Za-z0-9]{20,}/i, description: 'API/secret key with conventional prefix detected.' },
+  { name: 'api-key-prefix', severity: 'critical', regex: /\b(?:(?:sk|pk|api)[-_]|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{20,}/i, description: 'API/secret key with conventional prefix detected.' },
   { name: 'aws-access-key', severity: 'critical', regex: /\bAKIA[0-9A-Z]{16}\b/, description: 'AWS access key ID pattern detected.' },
   { name: 'jwt-token', severity: 'high', regex: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/, description: 'JWT token pattern detected.' },
   { name: 'ssn-us', severity: 'high', regex: /\b\d{3}-\d{2}-\d{4}\b/, description: 'SSN-like pattern detected.' },
-  { name: 'credit-card', severity: 'high', regex: /\b(?:\d{4}[- ]?){3}\d{4}\b/, description: 'Credit card number pattern detected.' },
+  { name: 'credit-card', severity: 'high', regex: /\b(?:(?:\d{4}[- ]?){3}\d{4}|(?:\d[- ]?){12,18}\d)\b/, description: 'Credit card number pattern detected.' },
   { name: 'iban', severity: 'high', regex: /\b[A-Z]{2}\d{2}[A-Z0-9]{12,28}\b/, description: 'IBAN pattern detected.' },
-  { name: 'us-phone', severity: 'low', regex: /\b\(\d{3}\)\s*\d{3}-\d{4}\b/, description: 'US phone number pattern detected.' },
-  { name: 'email', severity: 'low', regex: /\b[\w.+-]+@[\w-]+\.[\w.-]+\b/, description: 'Email address detected.' },
+  { name: 'us-phone', severity: 'low', regex: /(?<!\w)(?:\+?1[ .-]?)?(?:\(\d{3}\)[ \t]*|\d{3}[ .-])\d{3}[ .-]\d{4}\b/, description: 'US phone number pattern detected.' },
+  { name: 'email', severity: 'low', regex: /(?<![\w.+-])[\w.+-]+(?:@|[ \t]{0,8}\[at\][ \t]{0,8})[\w-]+\.[\w.-]+\b/i, description: 'Email address detected.' },
 ];
 
 export interface PiiHit {
@@ -47,30 +47,53 @@ function redact(snippet: string): string {
   return `${head}****${tail}`;
 }
 
-export function scanChunk(chunkId: string, text: string): PiiScanResult {
-  const hits: PiiHit[] = [];
-  let highestSeverity: PiiSeverity | null = null;
-
+// Keep offsets in the same normalized string that is sent for tokenization.
+// Only scanChunk's redacted result may cross the HTTP boundary.
+export function findSensitiveSpans(text: string) {
+  const normalized = text.normalize('NFKC').replace(/[\p{Cf}\u034f\ufe00-\ufe0f]/gu, '');
+  const spans: { start: number; end: number; hit: PiiHit }[] = [];
   for (const p of PATTERNS) {
-    const match = text.match(p.regex);
-    if (match) {
-      const matched = match[0];
-      const snippet = matched.slice(0, SNIPPET_LEN);
-      hits.push({
-        patternName: p.name,
-        severity: p.severity,
-        description: p.description,
-        matchedSnippet: redact(snippet),
-      });
-      if (highestSeverity === null || SEVERITY_RANK[p.severity] > SEVERITY_RANK[highestSeverity]) {
-        highestSeverity = p.severity;
+    const regex = new RegExp(p.regex.source, p.regex.flags + 'g');
+    for (const match of normalized.matchAll(regex)) {
+      const raw = match[0];
+      // Preserve detection of all 16-digit candidates, even invalid checksums.
+      if (p.name === 'credit-card' && !isCardCandidate(raw)) continue;
+      if (spans.length === 256) {
+        spans.push({ start: 0, end: 0, hit: {
+          patternName: 'scan-limit', severity: 'critical',
+          description: 'Too many matches. Split the chunk for review.', matchedSnippet: '****',
+        } });
+        return { normalized, spans };
       }
+      spans.push({ start: match.index, end: match.index + raw.length, hit: {
+        patternName: p.name, severity: p.severity, description: p.description,
+        matchedSnippet: redact(raw.slice(0, SNIPPET_LEN)),
+      } });
     }
   }
+  return { normalized, spans: spans.sort((a, b) => a.start - b.start) };
+}
 
-  // Block decision — critical or high severity hits should not be served
+function isCardCandidate(value: string): boolean {
+  const digits = value.replace(/\D/g, '');
+  if (digits.length === 16) return true;
+  let sum = 0;
+  for (let i = 0; i < digits.length; i++) {
+    const n = Number(digits[digits.length - 1 - i]) * (i % 2 ? 2 : 1);
+    sum += n > 9 ? n - 9 : n;
+  }
+  return sum % 10 === 0;
+}
+
+export function scanChunk(chunkId: string, text: string): PiiScanResult {
+  const hits = findSensitiveSpans(text).spans.map(({ hit }) => hit);
+  let highestSeverity: PiiSeverity | null = null;
+  for (const { severity } of hits) {
+    if (highestSeverity === null || SEVERITY_RANK[severity] > SEVERITY_RANK[highestSeverity]) {
+      highestSeverity = severity;
+    }
+  }
   const shouldBlock = highestSeverity === 'critical' || highestSeverity === 'high';
-
   return { chunkId, hits, highestSeverity, shouldBlock };
 }
 

@@ -3,15 +3,15 @@ import { z } from 'zod';
 export const ChunkSchema = z.object({
   chunkId: z.string().min(1),
   collectionId: z.string().min(1),
-  text: z.string(),
+  text: z.string().max(65536),
   tokenCount: z.number().min(0),
-  metadata: z.record(z.unknown()).default({}),
+  metadata: z.record(z.string(), z.unknown()).default({}),
   sourceUri: z.string(),
   sourceLastUpdated: z.string(),
 });
 
 export const ChunkBatchSchema = z.object({
-  chunks: z.array(ChunkSchema).min(1),
+  chunks: z.array(ChunkSchema).min(1).max(50),
 });
 
 export const FreshnessAuditSchema = z.object({
@@ -24,7 +24,7 @@ export const FreshnessAuditSchema = z.object({
         lastUpdated: z.string(),
       })
     )
-    .min(1),
+    .min(1).max(50),
 });
 
 export const RetrievalSnapshotSchema = z.object({
@@ -47,7 +47,7 @@ export const DriftCheckSchema = z.object({
 });
 
 export const AnswerEvaluationSchema = z.object({
-  answerText: z.string(),
+  answerText: z.string().max(65536),
   citationsClaimed: z
     .array(
       z.object({
@@ -55,13 +55,13 @@ export const AnswerEvaluationSchema = z.object({
         quote: z.string(),
       })
     )
-    .default([]),
+    .max(100).default([]),
   retrievedSources: z.array(
     z.object({
       sourceId: z.string().min(1),
-      text: z.string(),
+      text: z.string().max(65536),
     })
-  ),
+  ).max(100),
   refusalReasons: z.array(z.string()).optional(),
 });
 
@@ -70,8 +70,8 @@ export const PiiScanSchema = z.object({
     .array(
       z.object({
         chunkId: z.string().min(1),
-        text: z.string(),
+        text: z.string().max(65536),
       })
     )
-    .min(1),
+    .min(1).max(50),
 });
