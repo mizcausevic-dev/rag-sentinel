@@ -6,6 +6,9 @@ on:
     branches: [ "main" ]
   schedule:
     - cron: '25 3 * * 1'
+permissions:
+  contents: read
+
 jobs:
   analyze:
     name: Analyze
@@ -20,6 +23,8 @@ jobs:
         language: [ 'javascript-typescript' ]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3
         with:
           languages: ${{ matrix.language }}
